@@ -1,3 +1,4 @@
+import { parseWithMedia, stringifyWithMedia } from '../aura/mediaStore';
 import type { AuraProject } from '../aura/types';
 import { validateAuraProject } from '../aura/validator';
 
@@ -22,7 +23,7 @@ export interface GameSaveState {
   totalRolls: number;
 }
 
-const CATALOG_KEY = 'doms_rng_iv_game_catalog_v2';
+export const CATALOG_KEY = 'doms_rng_iv_game_catalog_v2';
 const STORAGE_KEY = 'doms_rng_iv_game_storage_v2';
 const EQUIPPED_KEY = 'doms_rng_iv_game_equipped_v2';
 const STATS_KEY = 'doms_rng_iv_game_stats_v2';
@@ -36,7 +37,7 @@ export function loadGameState(): GameSaveState {
   try {
     const raw = localStorage.getItem(CATALOG_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const parsed = parseWithMedia(raw);
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
           if (item && typeof item === 'object') {
@@ -108,9 +109,17 @@ export function loadGameState(): GameSaveState {
 
 export function saveCatalog(catalog: CatalogAuraEntry[]): void {
   try {
-    localStorage.setItem(CATALOG_KEY, JSON.stringify(catalog));
+    localStorage.setItem(CATALOG_KEY, stringifyWithMedia(catalog));
   } catch {
     // ignore quota errors
+  }
+}
+
+/** Rewrite an older saved catalog that still holds audio inline. */
+export function compactCatalog(): void {
+  const raw = localStorage.getItem(CATALOG_KEY);
+  if (raw?.includes('data:audio/')) {
+    localStorage.setItem(CATALOG_KEY, stringifyWithMedia(parseWithMedia(raw)));
   }
 }
 
@@ -155,6 +164,7 @@ function secureRandomFloat(): number {
  */
 export function rollAuraFromCatalog(
   catalog: CatalogAuraEntry[],
+  luck = 1,
 ): CatalogAuraEntry | null {
   const pool = catalog.filter((entry) => entry.enabled);
   if (pool.length === 0) return null;
@@ -165,7 +175,7 @@ export function rollAuraFromCatalog(
 
   for (const entry of sortedRarestFirst) {
     const odds = Math.max(1, entry.project.rarity.baseOdds);
-    if (secureRandomFloat() < 1 / odds) {
+    if (secureRandomFloat() < luck / odds) {
       return entry;
     }
   }

@@ -1,11 +1,13 @@
 import JSZip from 'jszip';
 import { collectUsedTextures } from './presets';
+import { parseWithMedia, stringifyWithMedia } from './mediaStore';
 import { formatOdds } from './rarity';
 import { renderTextureToPngBlob } from './textures';
 import type { AuraProject } from './types';
 import { validateAuraProject } from './validator';
 
-const STORAGE_KEY = 'doms_rng_iv_aura_studio_projects_v1';
+export const STUDIO_PROJECTS_KEY = 'doms_rng_iv_aura_studio_projects_v1';
+const STORAGE_KEY = STUDIO_PROJECTS_KEY;
 const ACTIVE_ID_KEY = 'doms_rng_iv_aura_studio_active_id_v1';
 
 export function slugifyName(name: string): string {
@@ -21,7 +23,7 @@ export function loadSavedProjects(): AuraProject[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
+    const parsed = parseWithMedia(raw);
     if (!Array.isArray(parsed)) return [];
     const valid: AuraProject[] = [];
     for (const item of parsed) {
@@ -40,22 +42,41 @@ export function saveProjectToLibrary(project: AuraProject): AuraProject[] {
     updatedAt: new Date().toISOString(),
     textures: collectUsedTextures(project.layers),
   };
-  const list = loadSavedProjects();
-  const idx = list.findIndex((p) => p.id === prepared.id);
-  if (idx >= 0) {
-    list[idx] = prepared;
-  } else {
-    list.unshift(prepared);
-  }
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  localStorage.setItem(ACTIVE_ID_KEY, prepared.id);
-  return list;
+  // Other entries are rewritten exactly as stored, so their audio references
+  // survive even if this tab has not loaded those sounds.
+  const stored = readStoredList().filter((p) => p?.id !== prepared.id);
+  const previousIndex = readStoredList().findIndex((p) => p?.id === prepared.id);
+  stored.splice(Math.max(0, previousIndex), 0, JSON.parse(stringifyWithMedia(prepared)));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+  setLastActiveProjectId(prepared.id);
+  return loadSavedProjects();
 }
 
 export function deleteProjectFromLibrary(id: string): AuraProject[] {
-  const list = loadSavedProjects().filter((p) => p.id !== id);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  return list;
+  const stored = readStoredList().filter((p) => p?.id !== id);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+  } catch {
+    // ignore storage quota errors
+  }
+  return loadSavedProjects();
+}
+
+function readStoredList(): AuraProject[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Rewrite older saves that still hold audio inline, which frees browser storage. */
+export function compactSavedProjects(): void {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw?.includes('data:audio/')) {
+    localStorage.setItem(STORAGE_KEY, stringifyWithMedia(parseWithMedia(raw)));
+  }
 }
 
 export function getLastActiveProjectId(): string | null {
