@@ -1,5 +1,6 @@
 import {
   Archive,
+  Backpack,
   Check,
   ChevronDown,
   ChevronUp,
@@ -44,6 +45,15 @@ import {
   type LocalPlayerTransform,
   type RemotePlayerState,
 } from '../game/multiplayerSync';
+import {
+  addEffectCharges,
+  loadEffectCharges,
+  ROLL_EFFECTS,
+  saveEffectCharges,
+  type EffectCharges,
+} from '../game/items';
+import { ActiveEffects } from './ActiveEffects';
+import { InventoryModal } from './InventoryModal';
 
 const ROLL_SETTINGS_KEY = 'doms_rng_iv_roll_settings_v1';
 
@@ -136,6 +146,15 @@ export function BaseplatePlayView({
   const [rollPreviewTick, setRollPreviewTick] = useState(0);
   const [rolledReveal, setRolledReveal] = useState<RolledRevealState | null>(null);
   const [activeCutsceneAura, setActiveCutsceneAura] = useState<AuraProject | null>(null);
+
+  const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [effectCharges, setEffectCharges] = useState<EffectCharges>(() => loadEffectCharges());
+  const effectChargesRef = useRef(effectCharges);
+  const updateEffectCharges = (next: EffectCharges) => {
+    effectChargesRef.current = next;
+    setEffectCharges(next);
+    saveEffectCharges(next);
+  };
 
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
@@ -327,6 +346,9 @@ export function BaseplatePlayView({
     setIsRolling(true);
     setRolledReveal(null);
 
+    // A potion used while this roll is spinning counts for the next one.
+    const boosted = effectChargesRef.current.corrupted > 0;
+
     const quick = rollSettingsRef.current.quickRoll;
     const totalDurationMs = quick ? 1000 : 3000;
     const startMs = performance.now();
@@ -350,7 +372,13 @@ export function BaseplatePlayView({
 
       if (remaining <= 16) {
         rollTimerRef.current = null;
-        const winner = rollAuraFromCatalog(catalogRef.current);
+        const winner = rollAuraFromCatalog(
+          catalogRef.current,
+          boosted ? ROLL_EFFECTS.corrupted.luck : 1,
+        );
+        if (winner && boosted) {
+          updateEffectCharges(addEffectCharges(effectChargesRef.current, 'corrupted', -1));
+        }
         setIsRolling(false);
         setPreviewRollAura(null);
 
@@ -511,6 +539,15 @@ export function BaseplatePlayView({
 
         {/* Side Menu Buttons: Storage & Registry */}
         <div className="pointer-events-auto flex flex-col gap-1.5 w-48">
+          <button
+            type="button"
+            onClick={() => setInventoryOpen(true)}
+            className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#0f131d]/92 hover:bg-[#171d2c] border border-white/[0.09] text-xs font-medium text-slate-100 transition-colors cursor-pointer"
+          >
+            <Backpack className="w-4 h-4 text-purple-400" />
+            <span>Inventory</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenStorage}
@@ -973,6 +1010,17 @@ export function BaseplatePlayView({
           }}
         />
       )}
+
+      <ActiveEffects charges={effectCharges} />
+
+      <InventoryModal
+        open={inventoryOpen}
+        charges={effectCharges}
+        onUse={(item, amount) =>
+          updateEffectCharges(addEffectCharges(effectChargesRef.current, item.effect, amount))
+        }
+        onClose={() => setInventoryOpen(false)}
+      />
 
       <RollSettingsModal
         open={settingsOpen}

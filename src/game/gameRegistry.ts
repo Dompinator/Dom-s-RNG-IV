@@ -164,6 +164,7 @@ function secureRandomFloat(): number {
  */
 export function rollAuraFromCatalog(
   catalog: CatalogAuraEntry[],
+  luck = 1,
 ): CatalogAuraEntry | null {
   const pool = catalog.filter((entry) => entry.enabled);
   if (pool.length === 0) return null;
@@ -174,7 +175,7 @@ export function rollAuraFromCatalog(
 
   for (const entry of sortedRarestFirst) {
     const odds = Math.max(1, entry.project.rarity.baseOdds);
-    if (secureRandomFloat() < 1 / odds) {
+    if (secureRandomFloat() < luck / odds) {
       return entry;
     }
   }
