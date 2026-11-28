@@ -48,7 +48,7 @@ import {
 import {
   addEffectCharges,
   loadEffectCharges,
-  ROLL_EFFECTS,
+  nextRollEffect,
   saveEffectCharges,
   type EffectCharges,
 } from '../game/items';
@@ -347,7 +347,7 @@ export function BaseplatePlayView({
     setRolledReveal(null);
 
     // A potion used while this roll is spinning counts for the next one.
-    const boosted = effectChargesRef.current.corrupted > 0;
+    const boost = nextRollEffect(effectChargesRef.current);
 
     const quick = rollSettingsRef.current.quickRoll;
     const totalDurationMs = quick ? 1000 : 3000;
@@ -374,10 +374,10 @@ export function BaseplatePlayView({
         rollTimerRef.current = null;
         const winner = rollAuraFromCatalog(
           catalogRef.current,
-          boosted ? ROLL_EFFECTS.corrupted.luck : 1,
+          boost?.luck ?? 1,
         );
-        if (winner && boosted) {
-          updateEffectCharges(addEffectCharges(effectChargesRef.current, 'corrupted', -1));
+        if (winner && boost) {
+          updateEffectCharges(addEffectCharges(effectChargesRef.current, boost.id, -1));
         }
         setIsRolling(false);
         setPreviewRollAura(null);
