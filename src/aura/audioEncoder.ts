@@ -34,6 +34,26 @@ function inferAudioMime(file: File): string {
   }
 }
 
+function isUniversalAudio(file: File): boolean {
+  return /\.(mp3|wav)$/i.test(file.name) || /^audio\/(mpeg|mp3|wav|x-wav|wave)\b/.test(file.type);
+}
+
+let pendingEncodes = 0;
+
+/** True while an uploaded sound is still being processed. */
+export function isAudioEncoding(): boolean {
+  return pendingEncodes > 0;
+}
+
+async function trackEncode<T>(task: () => Promise<T>): Promise<T> {
+  pendingEncodes++;
+  try {
+    return await task();
+  } finally {
+    pendingEncodes--;
+  }
+}
+
 function readBlobAsAudioDataUrl(blob: Blob, forcedMime?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -191,6 +211,11 @@ export function measureAudioDurationSec(dataUrl: string): Promise<number | null>
   });
 }
 
+function trimBase64DataUrl(dataUrl: string, maxChars: number): string {
+  const start = dataUrl.indexOf(',') + 1;
+  return dataUrl.slice(0, start + Math.floor((maxChars - start) / 4) * 4);
+}
+
 async function encodeFullAudioToMp3DataUrl(
   decoded: AudioBuffer,
   targetBytes: number,
@@ -235,7 +260,7 @@ async function encodeFullAudioToMp3DataUrl(
         dataUrl:
           dataUrl.length <= maxDataUrlChars
             ? dataUrl
-            : dataUrl.slice(0, maxDataUrlChars),
+            : trimBase64DataUrl(dataUrl, maxDataUrlChars),
         profile,
         encodedDuration: renderDuration,
       };
@@ -249,7 +274,14 @@ async function encodeFullAudioToMp3DataUrl(
  * Encodes an uploaded audio file into a safe base64 AuraAudioConfig
  * preserving the entire song end-to-end while staying under Firestore's 1 MiB cap.
  */
-export async function encodeAudioFileForAura(
+export function encodeAudioFileForAura(
+  file: File,
+  existing?: Partial<AuraAudioConfig>,
+): Promise<{ audio: AuraAudioConfig; optimizedNote?: string }> {
+  return trackEncode(() => encodeAuraSong(file, existing));
+}
+
+async function encodeAuraSong(
   file: File,
   existing?: Partial<AuraAudioConfig>,
 ): Promise<{ audio: AuraAudioConfig; optimizedNote?: string }> {
@@ -269,7 +301,9 @@ export async function encodeAudioFileForAura(
     rolloffFactor: existing?.rolloffFactor ?? 1.4,
   };
 
-  if (file.size <= MAX_RAW_AURA_BYTES) {
+  // Only formats every browser can play are stored as they are. Everything else
+  // (m4a, ogg, webm, flac...) is converted to MP3 so it also works in game.
+  if (file.size <= MAX_RAW_AURA_BYTES && isUniversalAudio(file)) {
     const mime = inferAudioMime(file);
     const dataUrl = await readBlobAsAudioDataUrl(file, mime);
     if (
@@ -320,9 +354,36 @@ export async function encodeAudioFileForAura(
   }
 }
 
-export async function encodeCutsceneAudioFile(
+export function encodeCutsceneAudioFile(
   file: File,
   existingVolume = 0.85,
+): Promise<{ customAudio: CutsceneCustomAudio; optimizedNote?: string }> {
+  return trackEncode(() => encodeCutsceneSound(file, existingVolume));
+}
+
+/** Compress an already attached song further so it fits within `maxChars`. */
+export function shrinkAuraSong(audio: AuraAudioConfig, maxChars: number): Promise<AuraAudioConfig> {
+  return trackEncode(async () => {
+    const response = await fetch(audio.dataUrl);
+    const bytes = await response.arrayBuffer();
+    const ctx = new AudioContext();
+    try {
+      const decoded = await ctx.decodeAudioData(bytes);
+      const { dataUrl } = await encodeFullAudioToMp3DataUrl(
+        decoded,
+        Math.floor((maxChars - 64) * 0.74),
+        maxChars - (maxChars % 4),
+      );
+      return { ...audio, mimeType: 'audio/mpeg', dataUrl };
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  });
+}
+
+async function encodeCutsceneSound(
+  file: File,
+  existingVolume: number,
 ): Promise<{ customAudio: CutsceneCustomAudio; optimizedNote?: string }> {
   const isAudio =
     file.type.startsWith('audio/') ||
@@ -332,7 +393,7 @@ export async function encodeCutsceneAudioFile(
     throw new Error('Please choose an audio file (.mp3, .wav, .ogg, .m4a, .webm).');
   }
 
-  if (file.size <= MAX_RAW_CUTSCENE_BYTES) {
+  if (file.size <= MAX_RAW_CUTSCENE_BYTES && isUniversalAudio(file)) {
     const mime = inferAudioMime(file);
     const dataUrl = await readBlobAsAudioDataUrl(file, mime);
     if (

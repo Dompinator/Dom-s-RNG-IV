@@ -20,6 +20,9 @@ import {
   createDefaultLayer,
   PRESET_AURAS,
 } from './aura/presets';
+import { isAudioEncoding } from './aura/audioEncoder';
+import { setMediaErrorHandler } from './aura/mediaStore';
+import { fitProjectAudio } from './aura/projectAudio';
 import { classifyBaseOdds } from './aura/rarity';
 import {
   deleteProjectFromLibrary,
@@ -75,6 +78,7 @@ import {
   subscribeToUserAccount,
   subscribeToUserProjects,
 } from './game/accountSync';
+import { describeCloudError, warnIfSlow } from './game/cloudErrors';
 import {
   checkUserIsAdmin,
   deleteRollPoolAura,
@@ -213,6 +217,13 @@ export default function App() {
       setToast(null);
     }, 5200);
   }, []);
+
+  useEffect(() => {
+    setMediaErrorHandler(() =>
+      showToast('This browser could not store the aura song. Export a ZIP to keep a copy.', 'error'),
+    );
+    return () => setMediaErrorHandler(null);
+  }, [showToast]);
 
   // Lock Aura Studio strictly to Dompinator admin account
   useEffect(() => {
@@ -401,9 +412,9 @@ export default function App() {
         `Synced ${localDrafts.length} local aura${localDrafts.length === 1 ? '' : 's'} to live cloud Roll Pool.`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
-      setCloudError(msg);
-      showToast('Failed to sync local auras to Firestore. Check console/rules.', 'error');
+      const reason = describeCloudError(err);
+      setCloudError(reason);
+      showToast(`Local auras are not synced yet. ${reason}`, 'error');
     }
   }, [isAdmin, authUser, showToast]);
 
@@ -604,35 +615,85 @@ export default function App() {
     });
   }, []);
 
-  const handleSaveProject = useCallback(() => {
-    const safeId = sanitizeAuraDocId(project.id);
+  /** The open aura, ready to be saved: waits for uploads and fits both sounds. */
+  const prepareAudioForSave = useCallback(
+    async (source: AuraProject): Promise<AuraProject | null> => {
+      if (isAudioEncoding()) {
+        showToast('The sound is still being processed. Try again in a few seconds.', 'error');
+        return null;
+      }
+      try {
+        const fitted = await fitProjectAudio(source);
+        if (fitted !== source) {
+          setProject((prev) => (prev.id === source.id ? { ...prev, audio: fitted.audio } : prev));
+        }
+        return fitted;
+      } catch {
+        showToast('Could not fit the song and cutscene sound together. Use a shorter sound.', 'error');
+        return null;
+      }
+    },
+    [showToast],
+  );
+
+  const handleSaveProject = useCallback(async () => {
+    const source = await prepareAudioForSave(project);
+    if (!source) return;
+    const safeId = sanitizeAuraDocId(source.id);
     const prepared: AuraProject = {
-      ...project,
+      ...source,
       id: safeId,
       updatedAt: new Date().toISOString(),
-      textures: collectUsedTextures(project.layers),
+      textures: collectUsedTextures(source.layers),
     };
-    const updatedList = saveProjectToLibrary(prepared);
-    setProject(prepared);
-    setSavedProjects(updatedList);
-    setHasUnsavedChanges(false);
+    let savedLocally = true;
+    try {
+      setSavedProjects(saveProjectToLibrary(prepared));
+    } catch {
+      // A full browser storage must not stop the cloud save.
+      savedLocally = false;
+      setSavedProjects((list) => [prepared, ...list.filter((p) => p.id !== prepared.id)]);
+    }
+    // Edits made while the sound was being fitted are kept.
+    setProject((prev) => (prev === project ? prepared : prev));
+    setHasUnsavedChanges(!savedLocally);
 
     if (authUser && authUser.emailVerified) {
-      void saveUserProject(authUser.uid, prepared, accountUsernameRef.current)
+      const write = saveUserProject(authUser.uid, prepared, accountUsernameRef.current);
+      void warnIfSlow(write, () =>
+        showToast('Still waiting for the cloud save. The connection or Firebase quota may be the problem.', 'error'),
+      )
         .then(() => {
           setCloudError(null);
-          showToast(`Saved "${prepared.name}" to your account.`);
+          setHasUnsavedChanges(false);
+          // The game plays the Roll Pool copy, which only changes when it is sent again.
+          const live = catalogRef.current.find((c) => c.project.id === prepared.id)?.project;
+          const outdated =
+            live &&
+            (live.audio?.dataUrl !== prepared.audio?.dataUrl ||
+              live.cutscene?.customAudio?.dataUrl !== prepared.cutscene?.customAudio?.dataUrl);
+          showToast(
+            outdated
+              ? `Saved "${prepared.name}". Press Send to Roll Pool to update its sound in game.`
+              : `Saved "${prepared.name}" to your account.`,
+          );
         })
         .catch((err) => {
-          const msg =
-            err instanceof Error ? err.message : 'Failed to save project to account.';
-          setCloudError(msg);
-          showToast('Saved locally; account cloud save failed.', 'error');
+          const reason = describeCloudError(err);
+          setCloudError(reason);
+          showToast(
+            savedLocally
+              ? `Saved in this browser only. ${reason}`
+              : `NOT saved. ${reason} Export a ZIP to keep your work.`,
+            'error',
+          );
         });
-    } else {
+    } else if (savedLocally) {
       showToast(`Saved "${prepared.name}" to studio library.`);
+    } else {
+      showToast('NOT saved: browser storage is full. Export a ZIP to keep your work.', 'error');
     }
-  }, [authUser, project, showToast]);
+  }, [authUser, project, showToast, prepareAudioForSave]);
 
   useEffect(() => {
     if (mode !== 'studio') return;
@@ -934,19 +995,21 @@ export default function App() {
   };
 
   // Send Studio Aura directly into the Roll Pool (auto-syncs to Firestore when signed in as Dompinator)
-  const handlePublishToRollPool = () => {
+  const handlePublishToRollPool = async () => {
     if (!isAdmin) return;
-    const safeId = sanitizeAuraDocId(project.id);
+    const source = await prepareAudioForSave(project);
+    if (!source) return;
+    const safeId = sanitizeAuraDocId(source.id);
     const prepared: AuraProject = {
-      ...JSON.parse(JSON.stringify(project)),
+      ...JSON.parse(JSON.stringify(source)),
       id: safeId,
       updatedAt: new Date().toISOString(),
-      textures: collectUsedTextures(project.layers),
+      textures: collectUsedTextures(source.layers),
     };
     const nextEntry: CatalogAuraEntry = {
       project: prepared,
       enabled: true,
-      source: isAdmin ? 'global' : 'studio',
+      source: 'studio',
       addedAt: new Date().toISOString(),
     };
 
@@ -958,7 +1021,7 @@ export default function App() {
           ...next[idx],
           project: prepared,
           enabled: true,
-          source: isAdmin ? 'global' : 'studio',
+          source: 'studio',
         };
       } else {
         next.unshift(nextEntry);
@@ -968,21 +1031,32 @@ export default function App() {
     });
 
     if (isAdmin && authUser) {
-      upsertRollPoolAura(nextEntry, authUser.uid)
+      showToast(`Sending "${prepared.name}" to the Roll Pool...`);
+      const keepEntry = (source: CatalogAuraEntry['source']) =>
+        setCatalog((prev) => {
+          const entry: CatalogAuraEntry = { ...nextEntry, source };
+          const next = prev.some((c) => c.project.id === prepared.id)
+            ? prev.map((c) => (c.project.id === prepared.id ? entry : c))
+            : [entry, ...prev];
+          saveCatalog(next);
+          return next;
+        });
+      void warnIfSlow(upsertRollPoolAura(nextEntry, authUser.uid), () =>
+        showToast('Still waiting for Firebase. The connection or daily quota may be the problem.', 'error'),
+      )
         .then(() => {
+          keepEntry('global');
           setCloudError(null);
-          const audioNote =
-            prepared.audio && prepared.audio.dataUrl.length > 920_000
-              ? ' (audio exceeded ~650KB cloud limit and was omitted)'
-              : '';
           showToast(
-            `"${prepared.name}" synced live to all players (${prepared.rarity.classification})${audioNote}.`,
+            `"${prepared.name}" synced live to all players (${prepared.rarity.classification}).`,
           );
         })
         .catch((err) => {
-          const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
-          setCloudError(msg);
-          showToast('Saved locally; cloud sync encountered an error.', 'error');
+          const reason = describeCloudError(err);
+          // A rejected write disappears from the live list, so put the draft back.
+          keepEntry('studio');
+          setCloudError(reason);
+          showToast(`NOT sent to other players. ${reason}`, 'error');
         });
     } else {
       showToast(
