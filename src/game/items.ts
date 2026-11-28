@@ -1,6 +1,6 @@
 /** Inventory items and the roll effects they queue up. */
 
-export type EffectId = 'corrupted';
+export type EffectId = 'corrupted' | 'corrupted2';
 
 export interface RollEffect {
   id: EffectId;
@@ -18,6 +18,7 @@ export interface InventoryItem {
 
 export const ROLL_EFFECTS: Record<EffectId, RollEffect> = {
   corrupted: { id: 'corrupted', name: 'Corrupted', luck: 50_000 },
+  corrupted2: { id: 'corrupted2', name: 'Corrupted II', luck: 500_000 },
 };
 
 /** Every player has an unlimited supply of these. */
@@ -27,6 +28,12 @@ export const INVENTORY_ITEMS: InventoryItem[] = [
     name: 'Corrupted Potion',
     description: 'Gives the Corrupted effect: 50,000x Luck for the next 1 roll.',
     effect: 'corrupted',
+  },
+  {
+    id: 'corrupted_potion_2',
+    name: 'Corrupted Potion II',
+    description: 'Gives the Corrupted II effect: 500,000x Luck for the next 1 roll.',
+    effect: 'corrupted2',
   },
 ];
 
@@ -48,12 +55,24 @@ export function loadEffectCharges(): EffectCharges {
     const raw = localStorage.getItem(EFFECTS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<EffectCharges>;
-      return { corrupted: clampCharges(parsed.corrupted) };
+      return {
+        corrupted: clampCharges(parsed.corrupted),
+        corrupted2: clampCharges(parsed.corrupted2),
+      };
     }
   } catch {
     // ignore storage errors
   }
-  return { corrupted: 0 };
+  return { corrupted: 0, corrupted2: 0 };
+}
+
+/** Effects do not stack: a roll uses the strongest one that is waiting. */
+export function nextRollEffect(charges: EffectCharges): RollEffect | null {
+  return (
+    Object.values(ROLL_EFFECTS)
+      .filter((effect) => charges[effect.id] > 0)
+      .sort((a, b) => b.luck - a.luck)[0] ?? null
+  );
 }
 
 export function saveEffectCharges(charges: EffectCharges): void {

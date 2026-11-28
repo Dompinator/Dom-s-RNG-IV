@@ -79,7 +79,7 @@ export function InventoryModal({ open, charges, onUse, onClose }: InventoryModal
         <div className="flex flex-col sm:flex-row min-h-[340px] overflow-y-auto">
           {selected && (
             <aside className="w-full sm:w-60 shrink-0 border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#141925] p-4 flex flex-col items-center text-center gap-3">
-              <CorruptedPotionIcon className="w-20 h-20" />
+              <CorruptedPotionIcon effect={selected.effect} className="w-20 h-20" />
               <div>
                 <div className="text-sm font-semibold text-purple-200">{selected.name}</div>
                 <p className="text-xs text-slate-400 mt-1">{selected.description}</p>
@@ -146,7 +146,7 @@ export function InventoryModal({ open, charges, onUse, onClose }: InventoryModal
                     <span className="absolute top-1.5 right-2 text-base font-bold text-purple-200" title="Unlimited">
                       ∞
                     </span>
-                    <CorruptedPotionIcon className="w-16 h-16" />
+                    <CorruptedPotionIcon effect={item.effect} className="w-16 h-16" />
                     <span className="text-xs font-semibold text-slate-100">{item.name}</span>
                   </button>
                 ))}
